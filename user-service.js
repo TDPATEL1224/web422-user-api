@@ -1,129 +1,132 @@
-const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
+const mongoose = require("mongoose");
+const bcrypt = require("bcryptjs");
 
-let mongoDBConnectionString = process.env.MONGO_URL;
+const mongoDBConnectionString = process.env.MONGO_URL;
 
-let Schema = mongoose.Schema;
-
-let userSchema = new Schema({
-    userName: {
-        type: String,
-        unique: true
-    },
-    password: String,
-    favourites: [String]
+const userSchema = new mongoose.Schema({
+  userName: {
+    type: String,
+    unique: true,
+  },
+  password: String,
+  favourites: [String],
 });
 
 let User;
+let connectionPromise = null;
 
 module.exports.connect = function () {
-    return new Promise(function (resolve, reject) {
-        let db = mongoose.createConnection(mongoDBConnectionString);
+  if (connectionPromise) {
+    return connectionPromise;
+  }
 
-        db.on('error', err => {
-            reject(err);
-        });
+  connectionPromise = new Promise(function (resolve, reject) {
+    const db = mongoose.createConnection(mongoDBConnectionString);
 
-        db.once('open', () => {
-            User = db.model("users", userSchema);
-            resolve();
-        });
+    db.on("error", (err) => {
+      reject(err);
     });
+
+    db.once("open", () => {
+      User = db.model("users", userSchema);
+      resolve();
+    });
+  });
+
+  return connectionPromise;
 };
 
-module.exports.registerUser = function (userData) {
-    return new Promise(function (resolve, reject) {
+module.exports.registerUser = async function (userData) {
+  await module.exports.connect();
 
-        if (userData.password != userData.password2) {
-            reject("Passwords do not match");
-        } else {
+  if (userData.password != userData.password2) {
+    throw "Passwords do not match";
+  }
 
-            bcrypt.hash(userData.password, 10).then(hash => {
+  const hash = await bcrypt.hash(userData.password, 10);
+  userData.password = hash;
 
-                userData.password = hash;
+  const newUser = new User(userData);
 
-                let newUser = new User(userData);
-
-                newUser.save().then(() => {
-                    resolve("User " + userData.userName + " successfully registered");  
-                }).catch(err => {
-                    if (err.code == 11000) {
-                        reject("User Name already taken");
-                    } else {
-                        reject("There was an error creating the user: " + err);
-                    }
-                })
-            }).catch(err => reject(err));
-        }
-    });
+  try {
+    await newUser.save();
+    return "User " + userData.userName + " successfully registered";
+  } catch (err) {
+    if (err.code == 11000) {
+      throw "User Name already taken";
+    } else {
+      throw "There was an error creating the user: " + err;
+    }
+  }
 };
 
-module.exports.checkUser = function (userData) {
-    return new Promise(function (resolve, reject) {
+module.exports.checkUser = async function (userData) {
+  await module.exports.connect();
 
-        User.findOne({ userName: userData.userName })
-            .exec()
-            .then(user => {
-                bcrypt.compare(userData.password, user.password).then(res => {
-                    if (res === true) {
-                        resolve(user);
-                    } else {
-                        reject("Incorrect password for user " + userData.userName);
-                    }
-                });
-            }).catch(err => {
-                reject("Unable to find user " + userData.userName);
-            });
-    });
+  try {
+    const user = await User.findOne({ userName: userData.userName }).exec();
+
+    if (!user) {
+      throw "Unable to find user " + userData.userName;
+    }
+
+    const res = await bcrypt.compare(userData.password, user.password);
+
+    if (res === true) {
+      return user;
+    } else {
+      throw "Incorrect password for user " + userData.userName;
+    }
+  } catch (err) {
+    throw err.message || err;
+  }
 };
 
-module.exports.getFavourites = function (id) {
-    return new Promise(function (resolve, reject) {
+module.exports.getFavourites = async function (id) {
+  await module.exports.connect();
 
-        User.findById(id)
-            .exec()
-            .then(user => {
-                resolve(user.favourites)
-            }).catch(err => {
-                reject(`Unable to get favourites for user with id: ${id}`);
-            });
-    });
-}
+  try {
+    const user = await User.findById(id).exec();
+    return user.favourites;
+  } catch (err) {
+    throw `Unable to get favourites for user with id: ${id}`;
+  }
+};
 
-module.exports.addFavourite = function (id, favId) {
+module.exports.addFavourite = async function (id, favId) {
+  await module.exports.connect();
 
-    return new Promise(function (resolve, reject) {
+  try {
+    const user = await User.findById(id).exec();
 
-        User.findById(id).exec().then(user => {
-            if (user.favourites.length < 50) {
-                User.findByIdAndUpdate(id,
-                    { $addToSet: { favourites: favId } },
-                    { new: true }
-                ).exec()
-                    .then(user => { resolve(user.favourites); })
-                    .catch(err => { reject(`Unable to update favourites for user with id: ${id}`); })
-            } else {
-                reject(`Unable to update favourites for user with id: ${id}`);
-            }
+    if (user.favourites.length < 50) {
+      const updatedUser = await User.findByIdAndUpdate(
+        id,
+        { $addToSet: { favourites: favId } },
+        { new: true }
+      ).exec();
 
-        })
+      return updatedUser.favourites;
+    } else {
+      throw `Unable to update favourites for user with id: ${id}`;
+    }
+  } catch (err) {
+    throw err.message || err;
+  }
+};
 
-    });
+module.exports.removeFavourite = async function (id, favId) {
+  await module.exports.connect();
 
+  try {
+    const user = await User.findByIdAndUpdate(
+      id,
+      { $pull: { favourites: favId } },
+      { new: true }
+    ).exec();
 
-}
-
-module.exports.removeFavourite = function (id, favId) {
-    return new Promise(function (resolve, reject) {
-        User.findByIdAndUpdate(id,
-            { $pull: { favourites: favId } },
-            { new: true }
-        ).exec()
-            .then(user => {
-                resolve(user.favourites);
-            })
-            .catch(err => {
-                reject(`Unable to update favourites for user with id: ${id}`);
-            })
-    });
-}
+    return user.favourites;
+  } catch (err) {
+    throw `Unable to update favourites for user with id: ${id}`;
+  }
+};
